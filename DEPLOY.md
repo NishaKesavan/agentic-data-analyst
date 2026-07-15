@@ -113,7 +113,7 @@ curl https://<frontend-domain>/api/health
 
 Open the frontend URL, upload a CSV, and run analysis.
 
-## Local Docker (Phase 15)
+## Local Docker 
 
 ```powershell
 Copy-Item .env.example .env
