@@ -4,13 +4,35 @@ import { ApiError, getAnalysisJob, startAnalysis } from '../api/client'
 import { ProgressTracker } from '../components/ProgressTracker'
 import { useSession } from '../state/session'
 
+const API_BASE = import.meta.env.VITE_API_BASE_URL ?? ''
+
 export function AnalysisPage() {
   const navigate = useNavigate()
   const { upload, job, setJob } = useSession()
   const [error, setError] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
   const [staleJob, setStaleJob] = useState(false)
+  const [tracing, setTracing] = useState<{
+    enabled?: boolean
+    project?: string
+    ui_url?: string
+  } | null>(null)
   const autoRestarted = useRef(false)
+
+  useEffect(() => {
+    let cancelled = false
+    fetch(`${API_BASE}/api/analysis/tracing/status`)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (!cancelled && data) setTracing(data)
+      })
+      .catch(() => {
+        /* optional */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const restart = async () => {
     if (!upload) return
@@ -117,7 +139,52 @@ export function AnalysisPage() {
       <div className="rounded-2xl border border-[var(--line)] bg-white/60 px-4 py-3 text-sm text-[var(--muted)] backdrop-blur">
         File <span className="font-semibold text-[var(--ink)]">{upload.filename}</span> · job{' '}
         <span className="font-mono text-xs text-[var(--ink)]">{job?.job_id ?? 'not started'}</span>
+        {tracing ? (
+          <span className="mt-1 block">
+            LangSmith:{' '}
+            {tracing.enabled ? (
+              <>
+                <span className="font-semibold text-[var(--ok,#15803d)]">on</span>
+                {tracing.project ? ` · project ${tracing.project}` : ''}
+                {tracing.ui_url ? (
+                  <>
+                    {' '}
+                    ·{' '}
+                    <a
+                      href={tracing.ui_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[var(--accent)] underline"
+                    >
+                      open traces
+                    </a>
+                  </>
+                ) : null}
+              </>
+            ) : (
+              <span>
+                off — set <code className="text-xs">LANGCHAIN_TRACING_V2=true</code> and{' '}
+                <code className="text-xs">LANGCHAIN_API_KEY</code> in backend/.env
+              </span>
+            )}
+          </span>
+        ) : null}
       </div>
+
+      {job?.result?.supervisor?.rationale || job?.warnings?.some((w) => w.startsWith('Supervisor:')) ? (
+        <div className="rounded-2xl border border-[var(--line)] bg-[var(--panel)] px-4 py-3 text-sm backdrop-blur">
+          <p className="font-semibold text-[var(--ink)]">Supervisor plan</p>
+          <p className="mt-1 text-[var(--muted)]">
+            {job.result?.supervisor?.rationale ||
+              job.warnings?.find((w) => w.startsWith('Supervisor:'))?.replace(/^Supervisor:\s*/, '')}
+          </p>
+          {job.result?.supervisor?.next_actions?.length ? (
+            <p className="mt-2 text-xs text-[var(--muted)]">
+              Next: {job.result.supervisor.next_actions.join(' → ')}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       {job ? (
         <ProgressTracker stages={job.stages} currentStage={job.current_stage} />

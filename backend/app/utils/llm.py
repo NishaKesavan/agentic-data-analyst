@@ -4,12 +4,16 @@ import json
 from typing import Any
 
 from app.core.config import settings
+from app.core.tracing import get_traceable
+
+traceable = get_traceable()
 
 
 def llm_available() -> bool:
     return bool(settings.OPENAI_API_KEY or settings.ANTHROPIC_API_KEY)
 
 
+@traceable(name="llm_complete_json", run_type="llm")
 def complete_json(
     system_prompt: str,
     user_prompt: str,
@@ -19,6 +23,7 @@ def complete_json(
     """
     Ask the configured LLM for a JSON response.
     Returns None when no API key is configured or the call fails.
+    Traced in LangSmith when LANGCHAIN_TRACING_V2 is enabled.
     """
     if require_viz_flag and not settings.USE_LLM_FOR_VIZ:
         return None

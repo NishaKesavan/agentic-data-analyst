@@ -120,7 +120,19 @@ def _run_job_streaming(job_id: str, request: AnalysisRunRequest) -> None:
 
     final_state: dict[str, Any] = dict(initial)
     try:
-        for event in graph.stream(initial, stream_mode="updates"):
+        for event in graph.stream(
+            initial,
+            stream_mode="updates",
+            config={
+                "run_name": f"analysis:{request.file_id[:8]}",
+                "tags": ["agentic-data-analyst", "pipeline"],
+                "metadata": {
+                    "file_id": request.file_id,
+                    "job_id": job_id,
+                    "include_charts": request.include_charts,
+                },
+            },
+        ):
             for _node, delta in event.items():
                 if not isinstance(delta, dict):
                     continue
@@ -173,6 +185,14 @@ def _run_job_streaming(job_id: str, request: AnalysisRunRequest) -> None:
         )
 
 
+def _prefer_png_files(paths: list[str]) -> list[str]:
+    """Sort chart outputs so PNG previews come before interactive HTML."""
+    pngs = [p for p in paths if str(p).lower().endswith(".png")]
+    htmls = [p for p in paths if str(p).lower().endswith((".html", ".htm"))]
+    other = [p for p in paths if p not in pngs and p not in htmls]
+    return pngs + other + htmls
+
+
 def _public_result(state: dict[str, Any]) -> dict[str, Any]:
     report = state.get("report") or {}
     execution = state.get("execution") or {}
@@ -199,6 +219,7 @@ def _public_result(state: dict[str, Any]) -> dict[str, Any]:
         },
         "eda_summary": (state.get("eda") or {}).get("summary"),
         "correlation_summary": (state.get("correlations") or {}).get("summary"),
+        "supervisor": state.get("supervisor"),
         "outliers": state.get("outliers"),
         "feature_relationships": state.get("feature_relationships"),
         "visualization_plan": viz_plan,
@@ -211,7 +232,8 @@ def _public_result(state: dict[str, Any]) -> dict[str, Any]:
                     "chart_id": chart.get("chart_id"),
                     "title": chart.get("title"),
                     "success": chart.get("success"),
-                    "output_files": chart.get("output_files") or [],
+                    # Prefer PNG first so the UI never loads multi‑MB Plotly HTML as downloads.
+                    "output_files": _prefer_png_files(chart.get("output_files") or []),
                 }
                 for chart in execution.get("charts") or []
             ],

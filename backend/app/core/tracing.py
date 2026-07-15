@@ -23,10 +23,21 @@ def configure_langsmith() -> dict[str, str | bool]:
         os.environ["LANGCHAIN_API_KEY"] = settings.LANGCHAIN_API_KEY
         os.environ["LANGSMITH_API_KEY"] = settings.LANGCHAIN_API_KEY
 
+    endpoint = getattr(settings, "LANGSMITH_ENDPOINT", "") or "https://api.smith.langchain.com"
+    if tracing_enabled:
+        os.environ["LANGCHAIN_ENDPOINT"] = endpoint
+        os.environ["LANGSMITH_ENDPOINT"] = endpoint
+
+    project = settings.LANGCHAIN_PROJECT
+    project_url = f"https://smith.langchain.com/o/default/projects/p/{project}" if tracing_enabled else ""
+
     return {
         "enabled": tracing_enabled,
-        "project": settings.LANGCHAIN_PROJECT,
+        "project": project,
         "has_api_key": bool(settings.LANGCHAIN_API_KEY),
+        "endpoint": endpoint if tracing_enabled else "",
+        "ui_url": "https://smith.langchain.com" if tracing_enabled else "",
+        "project_hint": project,
     }
 
 
@@ -38,6 +49,7 @@ def get_traceable():
 
         return traceable
     except Exception:  # pragma: no cover
+
         def _noop(**_kwargs):
             def decorator(fn):
                 return fn

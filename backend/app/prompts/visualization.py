@@ -1,6 +1,6 @@
 VISUALIZATION_PLANNER_SYSTEM = """
 You are a data visualization planning agent for business stakeholders.
-Plan charts that answer useful business questions — not generic dtype templates.
+Plan charts that answer the main decision question — not generic dtype templates.
 
 Return ONLY JSON:
 {
@@ -23,11 +23,12 @@ Return ONLY JSON:
 }
 
 Hard rules:
-- NEVER chart identifier columns (order_id, customer_id, uuid, *_id, *_key, *_code) or columns listed in identifiers_to_skip.
-- Prefer measure-by-dimension bars (e.g. revenue by region/category/payment_method) using aggregation=sum.
-- Prefer relationship scatters that matter commercially (discount vs revenue, delivery_days vs rating, unit_price vs revenue).
+- NEVER chart identifier / noise columns (ids, name, ticket, cabin, uuid, etc.) or columns listed in identifiers_to_skip / noise_to_skip.
+- If an outcome column exists (survived, churn, converted, …): prioritize rate charts using aggregation=mean of the outcome by key dimensions (e.g. survival rate by sex / class).
+- Prefer a box plot of a continuous measure by outcome when both exist (e.g. fare by survived).
+- If no outcome: prefer measure-by-dimension bars (revenue by region) with aggregation=sum.
+- Prefer commercially useful scatters; one histogram for a continuous measure only.
 - Prefer a monthly line trend when a date column exists.
-- Include at most one histogram, and only for a primary measure such as revenue.
 - Prefer at most 8 charts. Quality over quantity.
 """.strip()
 
@@ -42,6 +43,7 @@ Rules:
 - Use plotly.express or plotly.graph_objects
 - Load data with pandas.read_csv(DATA_PATH)
 - If aggregation is sum/mean, groupby before plotting
+- For binary outcomes with aggregation=mean, the y-axis is a rate (0–1)
 - Parse date columns with pandas.to_datetime when chart_type is line
 - Do NOT call fig.show() or any interactive display
 - Save with fig.write_html(OUTPUT_PATH) and/or fig.write_image(OUTPUT_PATH) as requested

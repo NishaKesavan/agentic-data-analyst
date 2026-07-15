@@ -193,27 +193,36 @@ class ReportAgent:
         chart_assets = chart_assets or []
 
         exec_summary_bits: list[str] = []
+        if insights and insights.summary.get("headline"):
+            exec_summary_bits.append(f"**Key takeaway:** {insights.summary['headline']}")
+        elif insights and insights.insights:
+            top = insights.insights[0]
+            exec_summary_bits.append(f"**Key takeaway:** {top.statement}")
         if profile:
             exec_summary_bits.append(
                 f"Analyzed **{profile.rows}** rows across **{profile.columns}** columns "
                 f"({profile.total_missing_pct:.1f}% missing cells)."
             )
-        if insights and insights.insights:
-            top = insights.insights[0]
-            exec_summary_bits.append(f"Key takeaway: {top.statement}")
+        for bullet in (insights.summary.get("exec_bullets") or [])[1:3] if insights else []:
+            if bullet and bullet not in "".join(exec_summary_bits):
+                exec_summary_bits.append(bullet)
         if bundle.outliers and bundle.outliers.columns:
             top_out = bundle.outliers.columns[0]
-            exec_summary_bits.append(
+            anomaly_line = (
                 f"Anomaly spotlight: {top_out.outlier_count} unusual `{top_out.column}` values "
                 f"(expected ~{top_out.expected_range})."
             )
+            if anomaly_line not in exec_summary_bits:
+                exec_summary_bits.append(anomaly_line)
         if correlations and correlations.summary.get("top_associations"):
             top_assoc = correlations.summary["top_associations"][0]
             cols = " vs ".join(top_assoc.get("columns", []))
-            exec_summary_bits.append(
+            assoc_line = (
                 f"Strongest observed association: **{cols}** ({top_assoc.get('method')}, "
                 f"coef={top_assoc.get('coefficient')})."
             )
+            if assoc_line not in "\n".join(exec_summary_bits):
+                exec_summary_bits.append(assoc_line)
 
         sections = [
             ReportSection(

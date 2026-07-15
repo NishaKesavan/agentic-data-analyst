@@ -22,6 +22,7 @@ MEASURE_HINTS = (
     "spending",
     "price",
     "cost",
+    "fare",
     "qty",
     "quantity",
     "rating",
@@ -30,6 +31,30 @@ MEASURE_HINTS = (
     "discount",
     "margin",
     "total",
+    "age",
+)
+
+OUTCOME_HINTS = (
+    "survived",
+    "survival",
+    "churn",
+    "default",
+    "converted",
+    "conversion",
+    "target",
+    "label",
+    "outcome",
+    "success",
+    "failed",
+    "failure",
+    "fraud",
+    "attrition",
+    "retained",
+    "response",
+    "clicked",
+    "purchased",
+    "y_true",
+    "approved",
 )
 
 DIMENSION_HINTS = (
@@ -44,9 +69,33 @@ DIMENSION_HINTS = (
     "type",
     "status",
     "gender",
+    "sex",
     "payment",
     "brand",
     "product",
+    "embarked",
+    "class",
+    "pclass",
+    "deck",
+)
+
+NOISE_HINTS = (
+    "name",
+    "ticket",
+    "cabin",
+    "description",
+    "comment",
+    "address",
+    "email",
+    "phone",
+    "url",
+    "path",
+    "message",
+    "notes",
+    "fullname",
+    "firstname",
+    "lastname",
+    "fullname",
 )
 
 
@@ -55,6 +104,26 @@ def is_identifier_name(name: str) -> bool:
     if ID_NAME_PATTERN.search(cleaned):
         return True
     return cleaned.endswith("id") or cleaned.startswith("id_")
+
+
+def looks_like_measure(name: str) -> bool:
+    lowered = name.lower()
+    return any(hint in lowered for hint in MEASURE_HINTS)
+
+
+def looks_like_dimension(name: str) -> bool:
+    lowered = name.lower()
+    return any(hint in lowered for hint in DIMENSION_HINTS)
+
+
+def looks_like_outcome(name: str) -> bool:
+    lowered = name.lower().replace(" ", "_")
+    return any(hint in lowered for hint in OUTCOME_HINTS)
+
+
+def looks_like_noise(name: str) -> bool:
+    lowered = name.lower().replace(" ", "_")
+    return any(hint in lowered for hint in NOISE_HINTS)
 
 
 def is_identifier_column(
@@ -77,40 +146,43 @@ def is_identifier_column(
     if inferred_type == "datetime" or any(
         token in lowered for token in ("date", "time", "timestamp", "month", "year")
     ):
-        # Only treat as ID if name clearly says id/key (e.g. date_id)
         if not is_identifier_name(name):
             return False
-        # date_id still qualifies below
     unique_ratio = unique_count / rows
     if unique_ratio >= 0.999 and is_identifier_name(name):
         return True
     if unique_ratio >= 0.999 and inferred_type in {"integer", "numeric", "float", None}:
-        # Surrogate keys are usually integer-like without measure/dimension names
-        if not looks_like_measure(name) and not looks_like_dimension(name):
-            # Avoid classifying freeform unique text as ID unless name suggests it
+        if not looks_like_measure(name) and not looks_like_dimension(name) and not looks_like_outcome(name):
             if inferred_type in {"integer", "numeric", "float"} or is_identifier_name(name):
                 return True
     if is_identifier_name(name) and unique_ratio >= unique_ratio_threshold:
         return True
-    # customer_id style: name says id and cardinality is still high relative to n
     if is_identifier_name(name) and unique_ratio >= 0.15 and unique_count > 50:
         return True
     return False
 
 
-def looks_like_measure(name: str) -> bool:
-    lowered = name.lower()
-    return any(hint in lowered for hint in MEASURE_HINTS)
+def is_noise_column(col: ColumnProfile, rows: int) -> bool:
+    """High-cardinality text / name-like fields that pollute EDA and charts."""
+    if rows <= 0:
+        return False
+    unique_ratio = col.unique_count / rows
+    if looks_like_noise(col.name) and unique_ratio >= 0.25:
+        return True
+    if col.inferred_type in {"text", "categorical"} and unique_ratio >= 0.5 and col.unique_count > 40:
+        return True
+    return False
 
 
-def looks_like_dimension(name: str) -> bool:
-    lowered = name.lower()
-    return any(hint in lowered for hint in DIMENSION_HINTS)
+def is_binary_like(col: ColumnProfile) -> bool:
+    return col.unique_count <= 2 or (col.inferred_type == "boolean")
 
 
 def partition_columns(profile: DatasetProfile) -> dict[str, list[str]]:
     rows = max(profile.rows, 1)
     identifiers: list[str] = []
+    noise: list[str] = []
+    outcomes: list[str] = []
     measures: list[str] = []
     dimensions: list[str] = []
     datetimes: list[str] = []
@@ -125,42 +197,78 @@ def partition_columns(profile: DatasetProfile) -> dict[str, list[str]]:
         ):
             identifiers.append(col.name)
             continue
+        if is_noise_column(col, rows):
+            noise.append(col.name)
+            continue
         if col.inferred_type == "datetime" or (
             any(token in col.name.lower() for token in ("date", "time", "timestamp"))
             and not is_identifier_name(col.name)
         ):
             datetimes.append(col.name)
             continue
+
+        # Explicit / binary outcomes (survived, churn, …)
+        if looks_like_outcome(col.name) and (
+            is_binary_like(col) or col.inferred_type in {"boolean", "integer", "categorical", "numeric", "float"}
+        ):
+            outcomes.append(col.name)
+            continue
+
         if col.inferred_type in {"numeric", "integer", "float"}:
+            # Low-cardinality numerics are usually dimensions (pclass, …)
+            if col.unique_count <= min(12, max(int(rows * 0.05), 4)) and not looks_like_measure(col.name):
+                dimensions.append(col.name)
+                continue
             if looks_like_measure(col.name) or col.unique_count > 15:
                 measures.append(col.name)
             else:
                 other_numeric.append(col.name)
             continue
-        if col.inferred_type in {"categorical", "boolean", "text"} and col.unique_count <= min(30, max(int(rows * 0.3), 8)):
+
+        if col.inferred_type in {"categorical", "boolean", "text"} and col.unique_count <= min(
+            30, max(int(rows * 0.3), 8)
+        ):
             dimensions.append(col.name)
             continue
 
-    # Promote likely business measures to front
     measures.sort(key=lambda name: (0 if looks_like_measure(name) else 1, name))
     dimensions.sort(key=lambda name: (0 if looks_like_dimension(name) else 1, name))
+    outcomes.sort(key=lambda name: (0 if looks_like_outcome(name) else 1, name))
 
+    skip = set(identifiers) | set(noise)
     return {
         "identifiers": identifiers,
-        "measures": measures or other_numeric,
-        "dimensions": dimensions,
+        "noise": noise,
+        "outcomes": outcomes,
+        "measures": [m for m in (measures or other_numeric) if m not in skip],
+        "dimensions": [d for d in dimensions if d not in skip],
         "datetimes": datetimes,
         "other_numeric": other_numeric,
+        "skip": sorted(skip),
     }
 
 
 def primary_measure(parts: dict[str, list[str]]) -> str | None:
     measures = parts.get("measures") or []
-    for preferred in ("revenue", "sales", "amount", "profit", "income"):
+    for preferred in ("revenue", "sales", "amount", "profit", "income", "fare"):
         for name in measures:
             if preferred in name.lower():
                 return name
     return measures[0] if measures else None
+
+
+def primary_outcome(parts: dict[str, list[str]]) -> str | None:
+    outcomes = parts.get("outcomes") or []
+    return outcomes[0] if outcomes else None
+
+
+def analysis_target(parts: dict[str, list[str]]) -> str | None:
+    """Prefer outcome (survived/churn); else primary business measure."""
+    return primary_outcome(parts) or primary_measure(parts)
+
+
+def is_rate_target(column: str, parts: dict[str, list[str]]) -> bool:
+    return column in (parts.get("outcomes") or [])
 
 
 def filter_non_identifier_profiles(
@@ -171,6 +279,7 @@ def filter_non_identifier_profiles(
         col
         for col in profiles
         if not is_identifier_column(col.name, unique_count=col.unique_count, rows=rows)
+        and not is_noise_column(col, rows)
     ]
 
 

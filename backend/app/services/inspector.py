@@ -89,10 +89,12 @@ class DatasetInspector:
 
         parts = partition_columns(profile)
         profile.summary["identifier_columns"] = parts["identifiers"]
+        profile.summary["noise_columns"] = parts.get("noise") or []
+        profile.summary["outcome_columns"] = parts.get("outcomes") or []
         profile.summary["measure_columns"] = parts["measures"]
         profile.summary["dimension_columns"] = parts["dimensions"]
         profile.summary["numeric_columns"] = [
-            c for c in numeric_cols if c not in parts["identifiers"]
+            c for c in numeric_cols if c not in set(parts.get("skip") or [])
         ]
         return profile
 

@@ -15,7 +15,12 @@ from app.services.dataset_loader import load_dataframe
 from app.services.eda import eda_service
 from app.services.feature_relationships import feature_relationship_service
 from app.services.inspector import dataset_inspector
-from app.utils.columns import primary_measure, partition_columns
+from app.utils.columns import (
+    analysis_target,
+    partition_columns,
+    primary_measure,
+    primary_outcome,
+)
 from app.utils.llm import complete_json
 
 
@@ -76,6 +81,19 @@ class InsightAgent:
         rule_recs = [item for item in rule_result.insights if item.category == "recommendation"]
         if not any(item.category == "recommendation" for item in llm_insights):
             llm_insights.extend(rule_recs)
+        # Prefer rule-based finding-first overview
+        rule_overview = next((i for i in rule_result.insights if i.id == "ins_overview"), None)
+        if rule_overview:
+            llm_insights = [i for i in llm_insights if i.id != "ins_overview" and i.category != "overview"]
+            llm_insights.insert(0, rule_overview)
+
+        summary = {
+            "insight_count": len(llm_insights or rule_result.insights),
+            "anomaly_count": len(anomalies),
+            "outlier_columns": outliers.summary.get("columns_with_outliers"),
+            "source": "llm_with_rules_fallback",
+            **{k: v for k, v in rule_result.summary.items() if k in {"outcome", "measure", "headline", "exec_bullets"}},
+        }
 
         return InsightResult(
             file_id=file_id,
@@ -83,12 +101,7 @@ class InsightAgent:
             anomalies=anomalies,
             limitations=merged_limitations,
             generator="hybrid",
-            summary={
-                "insight_count": len(llm_insights or rule_result.insights),
-                "anomaly_count": len(anomalies),
-                "outlier_columns": outliers.summary.get("columns_with_outliers"),
-                "source": "llm_with_rules_fallback",
-            },
+            summary=summary,
         )
 
     def _try_llm(
@@ -158,26 +171,41 @@ class InsightAgent:
         ]
         parts = partition_columns(profile)
         measure = primary_measure(parts)
+        outcome = primary_outcome(parts)
+        target = analysis_target(parts)
+        skip = set(parts.get("skip") or [])
 
+        # Finding-first overview (not just row counts)
+        headline = self._headline(profile, parts, correlations, outliers, target)
         insights.append(
             InsightItem(
                 id="ins_overview",
                 category="overview",
                 severity="info",
-                title="Dataset snapshot",
-                statement=(
-                    f"The dataset contains {profile.rows:,} rows and {profile.columns} columns "
-                    f"({profile.total_missing_pct:.1f}% missing). "
-                    f"Identifier fields skipped for analysis: "
-                    f"{', '.join(parts['identifiers']) or 'none'}."
+                title="Key takeaway",
+                statement=headline,
+                evidence=(
+                    f"outcome={outcome}, measure={measure}, "
+                    f"skipped={sorted(skip)[:6]}"
                 ),
-                evidence=f"identifiers={parts['identifiers']}, measures={parts['measures'][:5]}",
                 confidence="high",
             )
         )
 
-        # Business-friendly skew narrative
+        # Business-friendly skew narrative — only for continuous focus metrics
+        focus_numeric = {c for c in [measure] if c}
         for numeric in eda.numeric:
+            if numeric.column in skip:
+                continue
+            if numeric.column in (parts.get("outcomes") or []):
+                continue
+            # Skip low-cardinality numeric dimensions (e.g. pclass)
+            if numeric.column in (parts.get("dimensions") or []):
+                continue
+            if focus_numeric and numeric.column not in focus_numeric:
+                # Keep at most one extra long-tail story beyond the primary measure
+                if abs(numeric.skewness or 0) < 1.5:
+                    continue
             if numeric.median is None or numeric.mean is None:
                 continue
             if numeric.skewness is not None and abs(numeric.skewness) >= 0.8:
@@ -203,12 +231,25 @@ class InsightAgent:
                     )
                 )
 
-        # Strong relationships in business language
-        for pair in correlations.pairs:
-            if pair.coefficient is None or abs(pair.coefficient) < 0.35:
-                continue
-            if pair.method not in {"pearson", "spearman"}:
-                continue
+        # Strong relationships — prioritize pairs involving the analysis target
+        ranked_pairs = sorted(
+            [
+                pair
+                for pair in correlations.pairs
+                if pair.coefficient is not None
+                and abs(pair.coefficient) >= 0.35
+                and pair.method in {"pearson", "spearman"}
+                and pair.column_a not in skip
+                and pair.column_b not in skip
+            ],
+            key=lambda p: (
+                0
+                if target and target in {p.column_a, p.column_b}
+                else 1,
+                -abs(p.coefficient or 0),
+            ),
+        )
+        for pair in ranked_pairs[:6]:
             a = pair.column_a.replace("_", " ")
             b = pair.column_b.replace("_", " ")
             direction = "higher" if pair.coefficient >= 0 else "lower"
@@ -274,8 +315,11 @@ class InsightAgent:
             )
 
         # Tailored recommendations from actual findings
-        insights.extend(self._tailored_recommendations(measure, correlations, outliers, relationships))
+        insights.extend(
+            self._tailored_recommendations(target or measure, correlations, outliers, relationships)
+        )
 
+        bullets = self._exec_bullets(headline, ranked_pairs, outliers, outcome, measure)
         return InsightResult(
             file_id=file_id,
             insights=insights,
@@ -286,8 +330,87 @@ class InsightAgent:
                 "insight_count": len(insights),
                 "anomaly_count": len(anomalies),
                 "outlier_columns": outliers.summary.get("columns_with_outliers"),
+                "outcome": outcome,
+                "measure": measure,
+                "headline": headline,
+                "exec_bullets": bullets,
             },
         )
+
+    def _headline(
+        self,
+        profile: DatasetProfile,
+        parts: dict[str, list[str]],
+        correlations: CorrelationResult,
+        outliers: OutlierResult,
+        target: str | None,
+    ) -> str:
+        top = None
+        for pair in correlations.pairs:
+            if pair.coefficient is None or pair.method not in {"pearson", "spearman"}:
+                continue
+            if target and target not in {pair.column_a, pair.column_b}:
+                continue
+            if abs(pair.coefficient) < 0.3:
+                continue
+            top = pair
+            break
+        if top is None:
+            for pair in correlations.pairs:
+                if pair.coefficient is not None and abs(pair.coefficient) >= 0.45:
+                    top = pair
+                    break
+
+        outcome = primary_outcome(parts)
+        if top is not None:
+            a, b = top.column_a, top.column_b
+            other = b if target == a else a if target == b else b
+            focus = target or a
+            return (
+                f"Strongest signal around {focus.replace('_', ' ')}: "
+                f"{a} vs {b} ({top.strength}, r={top.coefficient:.2f}). "
+                f"Prioritize segments defined by {other.replace('_', ' ')}."
+            )
+        if outliers.columns:
+            col = outliers.columns[0]
+            return (
+                f"Notable outliers in {col.column}: {col.outlier_count} unusual values "
+                f"(expected ~{col.expected_range}) across {profile.rows:,} rows."
+            )
+        if outcome:
+            return (
+                f"Dataset supports outcome analysis on '{outcome}' "
+                f"({profile.rows:,} rows). Review rate charts by key dimensions."
+            )
+        return (
+            f"Analyzed {profile.rows:,} rows × {profile.columns} columns "
+            f"({profile.total_missing_pct:.1f}% missing)."
+        )
+
+    @staticmethod
+    def _exec_bullets(
+        headline: str,
+        ranked_pairs: list,
+        outliers: OutlierResult,
+        outcome: str | None,
+        measure: str | None,
+    ) -> list[str]:
+        bullets = [headline]
+        if ranked_pairs:
+            pair = ranked_pairs[0]
+            bullets.append(
+                f"Top association: {pair.column_a} ↔ {pair.column_b} "
+                f"(r={pair.coefficient:.2f}, {pair.strength})."
+            )
+        if outliers.columns:
+            col = outliers.columns[0]
+            bullets.append(
+                f"Anomaly: {col.outlier_count} unusual {col.column} values "
+                f"(expected ~{col.expected_range})."
+            )
+        if outcome and measure:
+            bullets.append(f"Analysis focus: outcome={outcome}, measure={measure}.")
+        return bullets[:4]
 
     def _tailored_recommendations(
         self,

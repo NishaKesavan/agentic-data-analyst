@@ -9,7 +9,7 @@ from sklearn.feature_selection import mutual_info_regression
 from app.models.outliers import FeatureRelationshipResult, MutualInfoPair
 from app.services.dataset_loader import load_dataframe
 from app.services.inspector import dataset_inspector
-from app.utils.columns import partition_columns, primary_measure
+from app.utils.columns import analysis_target, partition_columns, primary_measure
 
 
 class FeatureRelationshipService:
@@ -20,7 +20,11 @@ class FeatureRelationshipService:
         profile = dataset_inspector.profile_dataframe(dataframe, file_id, file_id)
         parts = partition_columns(profile)
         measure_cols = parts["measures"][:8]
-        target = primary_measure(parts)
+        # Include binary outcome in MI feature set when present
+        for outcome in parts.get("outcomes") or []:
+            if outcome not in measure_cols:
+                measure_cols = [outcome, *measure_cols][:9]
+        target = analysis_target(parts) or primary_measure(parts)
 
         top_corrs: list[dict[str, Any]] = []
         if len(measure_cols) >= 2:

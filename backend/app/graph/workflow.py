@@ -20,6 +20,7 @@ from app.graph.state import (
     report_node,
     route_after_run_code,
     run_code_node,
+    supervisor_node,
     visualization_plan_node,
 )
 
@@ -33,6 +34,7 @@ def build_analysis_graph():
     graph = StateGraph(AnalysisState)
 
     graph.add_node("n_inspect", inspect_node)
+    graph.add_node("n_supervisor", supervisor_node)
     graph.add_node("n_clean", clean_node)
     graph.add_node("n_eda", eda_node)
     graph.add_node("n_correlation", correlation_node)
@@ -45,7 +47,8 @@ def build_analysis_graph():
     graph.add_node("n_report", report_node)
 
     graph.add_edge(START, "n_inspect")
-    graph.add_edge("n_inspect", "n_clean")
+    graph.add_edge("n_inspect", "n_supervisor")
+    graph.add_edge("n_supervisor", "n_clean")
     graph.add_edge("n_clean", "n_eda")
     graph.add_edge("n_eda", "n_correlation")
     graph.add_edge("n_correlation", "n_outliers")
@@ -83,6 +86,7 @@ def run_analysis_workflow(
     report_formats: list[str] | None = None,
 ) -> AnalysisState:
     """Execute the full analysis graph and return the final shared state."""
+    configure_langsmith()
     graph = get_analysis_graph()
     initial: AnalysisState = {
         "file_id": file_id,
@@ -98,5 +102,16 @@ def run_analysis_workflow(
         "include_charts": include_charts,
         "report_formats": report_formats or ["markdown", "html", "pdf"],
     }
-    result: dict[str, Any] = graph.invoke(initial)
+    result: dict[str, Any] = graph.invoke(
+        initial,
+        config={
+            "run_name": f"analysis:{file_id[:8]}",
+            "tags": ["agentic-data-analyst", "pipeline"],
+            "metadata": {
+                "file_id": file_id,
+                "job_id": job_id,
+                "include_charts": include_charts,
+            },
+        },
+    )
     return result  # type: ignore[return-value]

@@ -9,6 +9,7 @@ from app.agents.correlation import correlation_agent
 from app.agents.insight import insight_agent
 from app.agents.outlier import outlier_agent
 from app.agents.report import report_agent
+from app.agents.supervisor import supervisor_agent
 from app.agents.visualization_planner import visualization_planner
 from app.core.tracing import get_traceable
 from app.models.cleaning import CleaningConfig
@@ -24,6 +25,7 @@ traceable = get_traceable()
 
 StageName = Literal[
     "inspect",
+    "supervisor",
     "clean",
     "eda",
     "correlation",
@@ -49,6 +51,7 @@ class AnalysisState(TypedDict, total=False):
     stage_status: dict[str, str]
 
     profile: dict[str, Any]
+    supervisor: dict[str, Any]
     cleaning: dict[str, Any]
     cleaned_file_id: str
     eda: dict[str, Any]
@@ -69,6 +72,7 @@ class AnalysisState(TypedDict, total=False):
 
 PIPELINE_STAGES: list[str] = [
     "inspect",
+    "supervisor",
     "clean",
     "eda",
     "correlation",
@@ -140,10 +144,65 @@ def inspect_node(state: AnalysisState) -> AnalysisState:
         return _mark_failed(state, "inspect", started, str(exc))
 
 
+@traceable(name="supervisor_node", run_type="chain")
+def supervisor_node(state: AnalysisState) -> AnalysisState:
+    started = time.perf_counter()
+    state = _mark_start(state, "supervisor")
+    try:
+        from app.models.dataset import DatasetProfile
+
+        profile = DatasetProfile.model_validate(state["profile"])
+        plan = supervisor_agent.plan_from_profile(profile)
+        warnings = list(state.get("warnings") or [])
+        warnings.append(f"Supervisor: {plan.rationale}")
+        return _mark_done(
+            {
+                **state,
+                "supervisor": plan.model_dump(),
+                "warnings": warnings,
+            },
+            "supervisor",
+            started,
+        )
+    except Exception as exc:  # noqa: BLE001
+        warnings = list(state.get("warnings") or [])
+        warnings.append(f"Supervisor fell back to full pipeline: {exc}")
+        failed = _mark_failed(state, "supervisor", started, str(exc))
+        return {
+            **failed,
+            "warnings": warnings,
+            "supervisor": {
+                "focus": "mixed",
+                "run_cleaning": True,
+                "run_outliers": True,
+                "run_charts": True,
+                "max_charts": 6,
+                "skip_stages": [],
+                "rationale": "Supervisor unavailable; running full pipeline.",
+                "next_actions": ["clean", "eda", "correlation", "outliers", "visualization", "insights", "report"],
+                "generator": "rules",
+            },
+            "stage_status": {**(failed.get("stage_status") or {}), "supervisor": "skipped"},
+        }
+
+
 @traceable(name="clean_node", run_type="chain")
 def clean_node(state: AnalysisState) -> AnalysisState:
     started = time.perf_counter()
     state = _mark_start(state, "clean")
+    supervisor = state.get("supervisor") or {}
+    if not supervisor.get("run_cleaning", True):
+        return _mark_done(
+            {
+                **state,
+                "warnings": list(state.get("warnings") or [])
+                + ["Supervisor skipped cleaning (data already clean enough)."],
+                "active_file_id": state.get("active_file_id") or state["file_id"],
+                "stage_status": {**(state.get("stage_status") or {}), "clean": "skipped"},
+            },
+            "clean",
+            started,
+        )
     try:
         file_id = state["file_id"]
         result = cleaning_agent.clean_file(file_id, config=CleaningConfig())
@@ -201,6 +260,27 @@ def correlation_node(state: AnalysisState) -> AnalysisState:
 def outliers_node(state: AnalysisState) -> AnalysisState:
     started = time.perf_counter()
     state = _mark_start(state, "outliers")
+    supervisor = state.get("supervisor") or {}
+    if not supervisor.get("run_outliers", True):
+        active_id = state.get("active_file_id") or state["file_id"]
+        return _mark_done(
+            {
+                **state,
+                "outliers": {"file_id": active_id, "columns": [], "summary": {"skipped": True}},
+                "feature_relationships": {
+                    "file_id": active_id,
+                    "correlation_heatmap_columns": [],
+                    "top_numeric_correlations": [],
+                    "mutual_information": [],
+                    "notes": ["Supervisor skipped outlier analysis."],
+                },
+                "warnings": list(state.get("warnings") or [])
+                + ["Supervisor skipped outlier detection (no continuous measures)."],
+                "stage_status": {**(state.get("stage_status") or {}), "outliers": "skipped"},
+            },
+            "outliers",
+            started,
+        )
     try:
         active_id = state.get("active_file_id") or state["file_id"]
         outliers = outlier_agent.analyze_file(active_id)
@@ -238,8 +318,32 @@ def visualization_plan_node(state: AnalysisState) -> AnalysisState:
     started = time.perf_counter()
     state = _mark_start(state, "visualization_plan")
     try:
+        supervisor = state.get("supervisor") or {}
+        if not supervisor.get("run_charts", True) or not state.get("include_charts", True):
+            return _mark_done(
+                {
+                    **state,
+                    "visualization_plan": {
+                        "file_id": state.get("active_file_id") or state["file_id"],
+                        "charts": [],
+                        "planner": "supervisor_skip",
+                        "notes": ["Supervisor skipped chart generation for this run."],
+                    },
+                    "stage_status": {
+                        **(state.get("stage_status") or {}),
+                        "visualization_plan": "skipped",
+                        "generate_code": "skipped",
+                        "run_code": "skipped",
+                    },
+                },
+                "visualization_plan",
+                started,
+            )
+
         active_id = state.get("active_file_id") or state["file_id"]
-        plan = visualization_planner.plan_file(active_id)
+        max_charts = int(supervisor.get("max_charts") or 6)
+        plan = visualization_planner.plan_file(active_id, max_charts=max_charts)
+        # Prefer dimensions/outcome suggested by supervisor when present
         return _mark_done(
             {**state, "visualization_plan": plan.model_dump()},
             "visualization_plan",

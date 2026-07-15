@@ -2,6 +2,7 @@ import type { StageProgress } from '../types/analysis'
 
 const LABELS: Record<string, string> = {
   inspect: 'Inspect',
+  supervisor: 'Supervisor',
   clean: 'Clean',
   eda: 'EDA',
   correlation: 'Correlation',

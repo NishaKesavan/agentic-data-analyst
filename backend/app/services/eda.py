@@ -16,7 +16,8 @@ from app.models.eda import (
 )
 from app.services.dataset_loader import load_dataframe
 from app.services.inspector import dataset_inspector
-from app.utils.columns import is_identifier_column
+from app.utils.columns import is_identifier_column, is_noise_column
+from app.models.dataset import ColumnProfile
 
 
 class EDAService:
@@ -45,11 +46,24 @@ class EDAService:
         for column in working.columns:
             series = working[column]
             inferred = type_map.get(str(column), self._fallback_type(series))
+            unique_count = int(series.nunique(dropna=True))
             if is_identifier_column(
                 str(column),
-                unique_count=int(series.nunique(dropna=True)),
+                unique_count=unique_count,
                 rows=len(working),
             ):
+                continue
+            stub = ColumnProfile(
+                name=str(column),
+                dtype=str(series.dtype),
+                inferred_type=inferred,  # type: ignore[arg-type]
+                non_null_count=int(series.notna().sum()),
+                missing_count=int(series.isna().sum()),
+                missing_pct=0.0,
+                unique_count=unique_count,
+                sample_values=[],
+            )
+            if is_noise_column(stub, len(working)):
                 continue
 
             if inferred in {"numeric", "integer", "float"} or pd.api.types.is_numeric_dtype(series):

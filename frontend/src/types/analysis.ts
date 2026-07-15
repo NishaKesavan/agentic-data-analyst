@@ -63,6 +63,26 @@ export type AnalysisResult = {
     anomalies?: InsightItem[]
     limitations?: string[]
     generator?: string
+    summary?: {
+      headline?: string
+      exec_bullets?: string[]
+      outcome?: string
+      measure?: string
+      insight_count?: number
+      anomaly_count?: number
+    }
+  }
+  supervisor?: {
+    focus?: string
+    outcome_column?: string | null
+    measure_column?: string | null
+    rationale?: string
+    next_actions?: string[]
+    run_cleaning?: boolean
+    run_outliers?: boolean
+    run_charts?: boolean
+    max_charts?: number
+    generator?: string
   }
   outliers?: {
     summary?: Record<string, unknown>
