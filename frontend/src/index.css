@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+:root {
+  --ink: #0b1220;
+  --muted: #5b677a;
+  --panel: rgba(255, 255, 255, 0.78);
+  --line: rgba(15, 23, 42, 0.1);
+  --accent: #0f766e;
+  --accent-2: #0369a1;
+  --danger: #b91c1c;
+  --ok: #047857;
+  --warn: #b45309;
+  --bg1: #edf3f7;
+  --bg2: #dce8ef;
+  --bg3: #c5ddd8;
+
+  font-family: "Source Sans 3", "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: var(--bg1);
+  line-height: 1.5;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background:
+    radial-gradient(1200px 600px at 10% -10%, rgba(15, 118, 110, 0.18), transparent 55%),
+    radial-gradient(900px 500px at 100% 0%, rgba(3, 105, 161, 0.16), transparent 50%),
+    linear-gradient(160deg, var(--bg1), var(--bg2) 45%, var(--bg3));
+  background-attachment: fixed;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+h1,
+h2,
+h3,
+.display {
+  font-family: "Syne", "Segoe UI", sans-serif;
+  letter-spacing: -0.02em;
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pulse-bar {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-rise {
+  animation: rise-in 0.55s ease-out both;
+}
+
+.animate-pulse-bar {
+  animation: pulse-bar 1.4s ease-in-out infinite;
+}

@@ -1,0 +1,37 @@
+# Web framework
+fastapi==0.115.12
+uvicorn[standard]==0.34.2
+python-multipart==0.0.20
+
+# Config & validation
+pydantic==2.11.3
+pydantic-settings==2.8.1
+python-dotenv==1.1.0
+
+# Database
+sqlalchemy==2.0.40
+aiosqlite==0.21.0
+psycopg2-binary==2.9.10
+alembic==1.15.2
+
+# Data stack (used in later phases)
+pandas==2.2.3
+numpy==2.2.4
+scipy==1.15.2
+scikit-learn==1.6.1
+openpyxl==3.1.5
+plotly==6.0.1
+kaleido==0.2.1
+
+# AI / agents (used in later phases)
+langchain==0.3.23
+langchain-openai==0.3.12
+langchain-anthropic==0.3.12
+langgraph==0.3.31
+langsmith==0.3.24
+
+# Utils
+httpx==0.28.1
+orjson==3.10.16
+charset-normalizer==3.4.1
+fpdf2==2.8.2
